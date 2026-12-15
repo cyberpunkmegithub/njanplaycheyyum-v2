@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""NjanPlayCheyyum v2 - modern rewrite of VCPlayerBot.
+
+Telegram voice-chat player: bot takes commands, assistant user account
+streams audio/video into the group/channel voice chat via py-tgcalls 3.x.
+
+Commands (in the group, or PM with CHAT set):
+  /play <name|youtube url>   audio
+  /vplay <name|youtube url>  video
+  reply to audio/video file with /play or /vplay
+  /queue /skip /stop /pause /resume /np /ping /help
+"""
+import asyncio
+import os
+import re
+import threading
+from collections import defaultdict, deque
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from pyrogram import Client, filters, idle
+from pyrogram.types import Message
+from pytgcalls import PyTgCalls, filters as call_filters
+from pytgcalls.types import MediaStream, AudioQuality, VideoQuality
+import yt_dlp
+
+API_ID = int(os.environ["API_ID"])
+API_HASH = os.environ["API_HASH"]
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+SESSION_STRING = os.environ["SESSION_STRING"]
+CHAT = int(os.environ.get("CHAT", "0")) or None
+ADMINS = {int(x) for x in os.environ.get("ADMINS", "").replace(",", " ").split() if x.lstrip("-").isdigit()}
+IS_VIDEO_DEFAULT = os.environ.get("IS_VIDEO", "False").lower() == "true"
+STARTUP_STREAM = os.environ.get("STARTUP_STREAM", "").strip()
+
+bot = Client("njan_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
+assistant = Client("njan_assistant", api_id=API_ID, api_hash=API_HASH,
+                   session_string=SESSION_STRING)
+calls = PyTgCalls(assistant)
+
+queues: dict[int, deque] = defaultdict(deque)
+now_playing: dict[int, dict] = {}
+
+
+def health_server():
+    port = int(os.environ.get("PORT", "0"))
+    if not port:
+        return
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"OK"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    HTTPServer(("0.0.0.0", port), H).serve_forever()
+
+
+def target_chat(message: Message) -> int | None:
+    if message.chat and message.chat.type.name in ("GROUP", "SUPERGROUP", "CHANNEL"):
+        return message.chat.id
+    return CHAT
+
+
+def is_admin(message: Message) -> bool:
+    return not ADMINS or (message.from_user and message.from_user.id in ADMINS)
+
+
+def ytdlp_info(query: str, video: bool) -> dict:
+    """Resolve a name/URL to a direct stream URL via yt-dlp (sync, run in thread)."""
+    is_url = query.startswith(("http://", "https://"))
+    opts = {
+        "quiet": True, "no_warnings": True, "noplaylist": True,
+        "format": ("best[height<=720][ext=mp4]/best[height<=720]/best"
+                   if video else "bestaudio/best"),
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(query if is_url else f"ytsearch1:{query}", download=False)
+    if info.get("entries"):
+        info = info["entries"][0]
+    return {"title": info.get("title", query), "url": info["url"],
+            "duration": info.get("duration"), "video": video,
+            "webpage": info.get("webpage_url", "")}
+
+
+async def play_next(chat_id: int):
+    if not queues[chat_id]:
+        now_playing.pop(chat_id, None)
+        try:
+            await calls.leave_call(chat_id)
+        except Exception:
+            pass
+        return
+    item = queues[chat_id].popleft()
+    now_playing[chat_id] = item
+    stream = MediaStream(
+        item["url"],
+        AudioQuality.HIGH,
+        VideoQuality.HD_720p if item["video"] else VideoQuality.SD_360p,
+        video_flags=(MediaStream.Flags.REQUIRED if item["video"]
+                     else MediaStream.Flags.IGNORE),
+    )
+    await calls.play(chat_id, stream)
+
+
+@calls.on_update(call_filters.stream_end())
+async def on_stream_end(_, update):
+    await play_next(update.chat_id)
+
+
+async def enqueue(message: Message, query: str, video: bool):
+    chat_id = target_chat(message)
+    if not chat_id:
+        await message.reply("Set CHAT env or use me in a group.")
+        return
+    status = await message.reply("🔎 Searching…")
+    try:
+        item = await asyncio.to_thread(ytdlp_info, query, video)
+    except Exception as e:
+        await status.edit(f"❌ Not found: {e}")
+        return
+    item["by"] = message.from_user.first_name if message.from_user else "?"
+    if chat_id in now_playing:
+        queues[chat_id].append(item)
+        await status.edit(f"➕ Queued #{len(queues[chat_id])}: **{item['title']}**")
+    else:
+        queues[chat_id].append(item)
+        try:
+            await play_next(chat_id)
+            await status.edit(f"▶️ Playing {'📺' if video else '🎵'} **{item['title']}**")
+        except Exception as e:
+            now_playing.pop(chat_id, None)
+            await status.edit(f"❌ Could not join voice chat: {e}\n"
+                              "Start the voice chat first, assistant must be admin/member.")
+
+
+@bot.on_message(filters.command(["play", "vplay"]))
+async def play_cmd(_, message: Message):
+    video = message.command[0] == "vplay" or IS_VIDEO_DEFAULT
+    reply = message.reply_to_message
+    if reply and (reply.audio or reply.video or reply.voice or reply.document):
+        chat_id = target_chat(message)
+        status = await message.reply("⬇️ Downloading file…")
+        path = await reply.download()
+        item = {"title": (reply.audio.title if reply.audio and reply.audio.title
+                          else os.path.basename(path)),
+                "url": path, "video": video, "by": message.from_user.first_name}
+        if chat_id in now_playing:
+            queues[chat_id].append(item)
+            await status.edit(f"➕ Queued: **{item['title']}**")
+        else:
+            queues[chat_id].append(item)
+            await play_next(chat_id)
+            await status.edit(f"▶️ Playing **{item['title']}**")
+        return
+    query = " ".join(message.command[1:]).strip()
+    if not query:
+        await message.reply("Usage: /play <song name or YouTube link> · /vplay for video")
+        return
+    await enqueue(message, query, video)
+
+
+@bot.on_message(filters.command("queue"))
+async def queue_cmd(_, message: Message):
+    chat_id = target_chat(message)
+    lines = []
+    if chat_id in now_playing:
+        lines.append(f"▶️ Now: **{now_playing[chat_id]['title']}**")
+    for i, item in enumerate(queues[chat_id], 1):
+        lines.append(f"{i}. {item['title']}")
+    await message.reply("\n".join(lines) or "Queue empty.")
+
+
+@bot.on_message(filters.command(["skip", "stop", "pause", "resume"]))
+async def control_cmd(_, message: Message):
+    if not is_admin(message):
+        await message.reply("Admins only.")
+        return
+    chat_id = target_chat(message)
+    cmd = message.command[0]
+    try:
+        if cmd == "skip":
+            await play_next(chat_id)
+            await message.reply("⏭ Skipped.")
+        elif cmd == "stop":
+            queues[chat_id].clear()
+            now_playing.pop(chat_id, None)
+            await calls.leave_call(chat_id)
+            await message.reply("⏹ Stopped, left voice chat.")
+        elif cmd == "pause":
+            await calls.pause(chat_id)
+            await message.reply("⏸ Paused.")
+        elif cmd == "resume":
+            await calls.resume(chat_id)
+            await message.reply("▶️ Resumed.")
+    except Exception as e:
+        await message.reply(f"❌ {e}")
+
+
+@bot.on_message(filters.command(["start", "help"]))
+async def help_cmd(_, message: Message):
+    await message.reply(
+        "🎵 **NjanPlayCheyyum v2**\n"
+        "/play <name/link> — play audio in voice chat\n"
+        "/vplay <name/link> — play video\n"
+        "Reply to a file with /play\n"
+        "/queue · /skip · /pause · /resume · /stop")
+
+
+@bot.on_message(filters.command("ping"))
+async def ping_cmd(_, message: Message):
+    await message.reply("🏓 Pong!")
+
+
+async def main():
+    threading.Thread(target=health_server, daemon=True).start()
+    await bot.start()
+    await calls.start()
+    me = await bot.get_me()
+    print(f"NjanPlayCheyyum v2 started as @{me.username}", flush=True)
+    if STARTUP_STREAM and CHAT:
+        item = await asyncio.to_thread(ytdlp_info, STARTUP_STREAM, IS_VIDEO_DEFAULT)
+        queues[CHAT].append(item)
+        await play_next(CHAT)
+    await idle()
+    await bot.stop()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
