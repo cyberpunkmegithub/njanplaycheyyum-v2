@@ -1,4 +1,4 @@
-pyrogram>=2.0.106
+kurigram>=2.2
 py-tgcalls>=3.0
 yt-dlp
 tgcrypto
