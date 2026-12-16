@@ -39,6 +39,7 @@ calls = PyTgCalls(assistant)
 
 queues: dict[int, deque] = defaultdict(deque)
 now_playing: dict[int, dict] = {}
+loop_chats: set[int] = set()
 
 
 def health_server():
@@ -107,12 +108,27 @@ def ytdlp_info(query: str, video: bool) -> dict:
                 info = info["entries"][0]
             if info.get("url"):
                 print(f"yt-dlp ok client={client} title={info.get('title')}", flush=True)
-                return {"title": info.get("title", query), "url": info["url"],
+                return {"title": info.get("title", query), "url": info["url"], "query": query,
                         "duration": info.get("duration"), "video": video,
                         "webpage": info.get("webpage_url", "")}
         except Exception as e:
             last_err = e
             print(f"yt-dlp fail client={client}: {str(e)[:200]}", flush=True)
+    if not is_url:  # last resort: SoundCloud search (no bot-check)
+        try:
+            with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True,
+                                   "format": "bestaudio/best", "socket_timeout": 30}) as ydl:
+                info = ydl.extract_info(f"scsearch1:{query}", download=False)
+            if info.get("entries"):
+                info = info["entries"][0]
+            if info.get("url"):
+                print(f"soundcloud fallback ok title={info.get('title')}", flush=True)
+                return {"title": info.get("title", query) + " (SoundCloud)",
+                        "url": info["url"], "query": query,
+                        "duration": info.get("duration"), "video": False,
+                        "webpage": info.get("webpage_url", "")}
+        except Exception as e:
+            print(f"soundcloud fallback fail: {str(e)[:150]}", flush=True)
     raise last_err or RuntimeError("yt-dlp failed")
 
 
@@ -125,6 +141,12 @@ async def play_next(chat_id: int):
             pass
         return
     item = queues[chat_id].popleft()
+    if item.get("query"):  # stream URLs expire in queue: resolve fresh now
+        try:
+            fresh = await asyncio.to_thread(ytdlp_info, item["query"], item["video"])
+            item.update(fresh)
+        except Exception as e:
+            print(f"fresh resolve fail, using queued url: {e}", flush=True)
     now_playing[chat_id] = item
     stream = MediaStream(
         item["url"],
@@ -138,6 +160,8 @@ async def play_next(chat_id: int):
 
 @calls.on_update(call_filters.stream_end())
 async def on_stream_end(_, update):
+    if update.chat_id in loop_chats and update.chat_id in now_playing:
+        queues[update.chat_id].appendleft(now_playing[update.chat_id])
     await play_next(update.chat_id)
 
 
@@ -204,7 +228,7 @@ async def queue_cmd(_, message: Message):
     await message.reply("\n".join(lines) or "Queue empty.")
 
 
-@bot.on_message(filters.command(["skip", "stop", "pause", "resume"]))
+@bot.on_message(filters.command(["skip", "stop", "pause", "resume", "mute", "unmute", "loop"]))
 async def control_cmd(_, message: Message):
     if not is_admin(message):
         await message.reply("Admins only.")
@@ -226,6 +250,15 @@ async def control_cmd(_, message: Message):
         elif cmd == "resume":
             await calls.resume(chat_id)
             await message.reply("▶️ Resumed.")
+        elif cmd == "mute":
+            await calls.mute(chat_id)
+            await message.reply("🔇 Muted.")
+        elif cmd == "loop":
+            loop_chats.symmetric_difference_update({chat_id})
+            await message.reply("🔁 Loop " + ("on" if chat_id in loop_chats else "off"))
+        elif cmd == "unmute":
+            await calls.unmute(chat_id)
+            await message.reply("🔊 Unmuted.")
     except Exception as e:
         await message.reply(f"❌ {e}")
 
@@ -237,7 +270,19 @@ async def help_cmd(_, message: Message):
         "/play <name/link> — play audio in voice chat\n"
         "/vplay <name/link> — play video\n"
         "Reply to a file with /play\n"
-        "/queue · /skip · /pause · /resume · /stop")
+        "/queue · /np · /skip · /pause · /resume · /mute · /unmute · /loop · /stop · /ping · /version")
+
+
+@bot.on_message(filters.command("np"))
+async def np_cmd(_, message: Message):
+    chat_id = target_chat(message)
+    item = now_playing.get(chat_id)
+    await message.reply(f"▶️ Now playing: **{item['title']}**" if item else "Nothing playing.")
+
+
+@bot.on_message(filters.command("version"))
+async def version_cmd(_, message: Message):
+    await message.reply(f"yt-dlp {yt_dlp.version.__version__} · cookies: {'on' if os.environ.get('YOUTUBE_COOKIES') else 'off'}")
 
 
 @bot.on_message(filters.command("ping"))

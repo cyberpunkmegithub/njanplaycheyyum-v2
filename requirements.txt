@@ -1,4 +1,4 @@
 kurigram>=2.2
 py-tgcalls>=3.0
-yt-dlp[default]
+yt-dlp[default]>=2026.12.12
 tgcrypto
