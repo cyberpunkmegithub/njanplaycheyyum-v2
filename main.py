@@ -70,21 +70,50 @@ def is_admin(message: Message) -> bool:
     return not ADMINS or (message.from_user and message.from_user.id in ADMINS)
 
 
+def _cookies_file() -> str | None:
+    """Optional YouTube cookies from env YOUTUBE_COOKIES (Netscape format text).
+    Owner pastes it in Render env himself; never sent in chat."""
+    raw = os.environ.get("YOUTUBE_COOKIES", "").strip()
+    if not raw:
+        return None
+    path = "/tmp/yt_cookies.txt"
+    with open(path, "w") as f:
+        f.write(raw if raw.startswith("# Netscape") else "# Netscape HTTP Cookie File\n" + raw)
+    return path
+
+
 def ytdlp_info(query: str, video: bool) -> dict:
-    """Resolve a name/URL to a direct stream URL via yt-dlp (sync, run in thread)."""
+    """Resolve name/URL via yt-dlp, trying several YouTube player clients.
+    Render IPs often hit 'Sign in to confirm you're not a bot' on the default
+    client; tv/ios/android clients frequently pass. Cookies env is last resort."""
     is_url = query.startswith(("http://", "https://"))
-    opts = {
-        "quiet": True, "no_warnings": True, "noplaylist": True,
-        "format": ("best[height<=720][ext=mp4]/best[height<=720]/best"
-                   if video else "bestaudio/best"),
-    }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(query if is_url else f"ytsearch1:{query}", download=False)
-    if info.get("entries"):
-        info = info["entries"][0]
-    return {"title": info.get("title", query), "url": info["url"],
-            "duration": info.get("duration"), "video": video,
-            "webpage": info.get("webpage_url", "")}
+    target = query if is_url else f"ytsearch1:{query}"
+    fmt = ("best[height<=720][ext=mp4]/best[height<=720]/best"
+           if video else "bestaudio/best")
+    last_err = None
+    for client in (None, "tv", "ios", "android", "mweb", "web_safari"):
+        opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
+                "format": fmt, "socket_timeout": 30,
+                "remote_components": ["ejs:github"]}
+        if client:
+            opts["extractor_args"] = {"youtube": {"player_client": [client]}}
+        cookies = _cookies_file()
+        if cookies:
+            opts["cookiefile"] = cookies
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(target, download=False)
+            if info.get("entries"):
+                info = info["entries"][0]
+            if info.get("url"):
+                print(f"yt-dlp ok client={client} title={info.get('title')}", flush=True)
+                return {"title": info.get("title", query), "url": info["url"],
+                        "duration": info.get("duration"), "video": video,
+                        "webpage": info.get("webpage_url", "")}
+        except Exception as e:
+            last_err = e
+            print(f"yt-dlp fail client={client}: {str(e)[:200]}", flush=True)
+    raise last_err or RuntimeError("yt-dlp failed")
 
 
 async def play_next(chat_id: int):
