@@ -362,4 +362,6 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    # Clients bind to the import-time loop; asyncio.run() would make a second
+    # loop -> "Future attached to a different loop" in voice join.
+    asyncio.get_event_loop().run_until_complete(main())
