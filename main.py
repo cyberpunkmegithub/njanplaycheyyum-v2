@@ -40,6 +40,7 @@ calls = PyTgCalls(assistant)
 queues: dict[int, deque] = defaultdict(deque)
 now_playing: dict[int, dict] = {}
 loop_chats: set[int] = set()
+idle_chats: set[int] = set()  # assistant sitting in VC with silence
 
 
 def health_server():
@@ -160,6 +161,9 @@ async def play_next(chat_id: int):
 
 @calls.on_update(call_filters.stream_end())
 async def on_stream_end(_, update):
+    if update.chat_id in idle_chats and update.chat_id not in now_playing:
+        await join_idle(update.chat_id)  # keep sitting in VC
+        return
     if update.chat_id in loop_chats and update.chat_id in now_playing:
         queues[update.chat_id].appendleft(now_playing[update.chat_id])
     await play_next(update.chat_id)
@@ -176,6 +180,7 @@ async def enqueue(message: Message, query: str, video: bool):
     except Exception as e:
         await status.edit(f"❌ Not found: {e}")
         return
+    idle_chats.discard(chat_id)
     item["by"] = message.from_user.first_name if message.from_user else "?"
     if chat_id in now_playing:
         queues[chat_id].append(item)
@@ -270,7 +275,7 @@ async def help_cmd(_, message: Message):
         "/play <name/link> — play audio in voice chat\n"
         "/vplay <name/link> — play video\n"
         "Reply to a file with /play\n"
-        "/queue · /np · /skip · /pause · /resume · /mute · /unmute · /loop · /stop · /ping · /version")
+        "/join · /leave · /queue · /np · /skip · /pause · /resume · /mute · /unmute · /loop · /stop · /ping · /version")
 
 
 @bot.on_message(filters.command("np"))
@@ -283,6 +288,58 @@ async def np_cmd(_, message: Message):
 @bot.on_message(filters.command("version"))
 async def version_cmd(_, message: Message):
     await message.reply(f"yt-dlp {yt_dlp.version.__version__} · cookies: {'on' if os.environ.get('YOUTUBE_COOKIES') else 'off'}")
+
+
+async def join_idle(chat_id: int):
+    """Assistant joins voice chat with silence, auto-starting VC if needed."""
+    import subprocess
+    silence = "/tmp/silence.mp3"
+    if not os.path.exists(silence):
+        subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i",
+                        "anullsrc=r=48000:cl=stereo", "-t", "3600",
+                        "-q:a", "9", silence], capture_output=True)
+    try:  # auto-start voice chat if nobody started it (needs admin rights)
+        if hasattr(assistant, "create_group_call"):
+            await assistant.create_group_call(chat_id)
+    except Exception as e:
+        print(f"create_group_call: {str(e)[:150]}", flush=True)
+    await calls.play(chat_id, MediaStream(
+        silence, AudioQuality.HIGH, VideoQuality.SD_360p,
+        video_flags=MediaStream.Flags.IGNORE))
+
+
+@bot.on_message(filters.command("join"))
+async def join_cmd(_, message: Message):
+    if not is_admin(message):
+        await message.reply("Admins only.")
+        return
+    chat_id = target_chat(message)
+    if not chat_id:
+        await message.reply("Set CHAT env or use me in a group.")
+        return
+    try:
+        idle_chats.add(chat_id)
+        await join_idle(chat_id)
+        await message.reply("🎧 Assistant joined voice chat. /play a song, /leave to exit.")
+    except Exception as e:
+        idle_chats.discard(chat_id)
+        await message.reply(f"❌ Could not join: {e}\nAssistant must be admin with voice-chat permission.")
+
+
+@bot.on_message(filters.command("leave"))
+async def leave_cmd(_, message: Message):
+    if not is_admin(message):
+        await message.reply("Admins only.")
+        return
+    chat_id = target_chat(message)
+    idle_chats.discard(chat_id)
+    queues[chat_id].clear()
+    now_playing.pop(chat_id, None)
+    try:
+        await calls.leave_call(chat_id)
+    except Exception:
+        pass
+    await message.reply("👋 Left voice chat.")
 
 
 @bot.on_message(filters.command("ping"))
