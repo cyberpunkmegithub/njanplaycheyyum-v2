@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from pyrogram import Client, filters, idle
 from pyrogram.types import Message
-from pytgcalls import PyTgCalls, filters as call_filters
+from pytgcalls import PyTgCalls, idle as calls_idle, filters as call_filters
 from pytgcalls.types import MediaStream, AudioQuality, VideoQuality
 import yt_dlp
 
@@ -347,21 +347,21 @@ async def ping_cmd(_, message: Message):
     await message.reply("🏓 Pong!")
 
 
-async def main():
+def main():
+    # Official py-tgcalls pattern is synchronous: start(), play(), idle().
+    # Mixing asyncio.run() with its sync wrapper binds futures to two loops.
     threading.Thread(target=health_server, daemon=True).start()
-    await bot.start()
-    await assistant.start()
-    await calls.start()
-    me = await bot.get_me()
+    bot.start()
+    calls.start()  # also starts assistant client
+    me = bot.get_me()
     print(f"NjanPlayCheyyum v2 started as @{me.username}", flush=True)
     if STARTUP_STREAM and CHAT:
-        item = await asyncio.to_thread(ytdlp_info, STARTUP_STREAM, IS_VIDEO_DEFAULT)
+        item = ytdlp_info(STARTUP_STREAM, IS_VIDEO_DEFAULT)
         queues[CHAT].append(item)
-        await play_next(CHAT)
-    await asyncio.Event().wait()  # idle() spins its own loop -> Future loop errors
+        # play_next is async; schedule it on the clients' loop
+        asyncio.get_event_loop().create_task(play_next(CHAT))
+    calls_idle()
 
 
 if __name__ == "__main__":
-    # Clients bind to the import-time loop; asyncio.run() would make a second
-    # loop -> "Future attached to a different loop" in voice join.
-    asyncio.get_event_loop().run_until_complete(main())
+    main()
