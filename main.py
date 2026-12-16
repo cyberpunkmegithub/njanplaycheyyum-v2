@@ -154,7 +154,7 @@ async def play_next(chat_id: int):
     stream = MediaStream(
         item["url"],
         AudioQuality.MEDIUM,
-        VideoQuality.SD_360p,
+        VideoQuality.SD_480p,
         video_flags=(MediaStream.Flags.REQUIRED if item["video"]
                      else MediaStream.Flags.IGNORE),
     )
@@ -300,7 +300,7 @@ async def join_idle(chat_id: int):
                         "anullsrc=r=48000:cl=stereo", "-t", "60",
                         "-q:a", "9", silence], capture_output=True)
     await calls.play(chat_id, MediaStream(
-        silence, AudioQuality.MEDIUM, VideoQuality.SD_360p,
+        silence, AudioQuality.MEDIUM, VideoQuality.SD_480p,
         video_flags=MediaStream.Flags.IGNORE))
 
 
