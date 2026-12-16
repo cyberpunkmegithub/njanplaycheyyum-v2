@@ -19,8 +19,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from pyrogram import Client, filters, idle
 from pyrogram.types import Message
-from pytgcalls import PyTgCalls, idle as calls_idle, filters as call_filters
-from pytgcalls.types import MediaStream, AudioQuality, VideoQuality
+# py-tgcalls imported in main() AFTER bot.start(): its sync wrapper captures
+# the event loop at import; importing early binds it to a different loop
+# than kurigram's, causing 'Future attached to a different loop' on join.
+PyTgCalls = MediaStream = AudioQuality = VideoQuality = None
 import yt_dlp
 
 API_ID = int(os.environ["API_ID"])
@@ -35,7 +37,7 @@ STARTUP_STREAM = os.environ.get("STARTUP_STREAM", "").strip()
 bot = Client("njan_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 assistant = Client("njan_assistant", api_id=API_ID, api_hash=API_HASH,
                    session_string=SESSION_STRING)
-calls = PyTgCalls(assistant)
+calls = None  # created in main()
 
 queues: dict[int, deque] = defaultdict(deque)
 now_playing: dict[int, dict] = {}
@@ -159,7 +161,6 @@ async def play_next(chat_id: int):
     await calls.play(chat_id, stream)
 
 
-@calls.on_update(call_filters.stream_end())
 async def on_stream_end(_, update):
     if update.chat_id in idle_chats and update.chat_id not in now_playing:
         await join_idle(update.chat_id)  # keep sitting in VC
@@ -298,11 +299,6 @@ async def join_idle(chat_id: int):
         subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i",
                         "anullsrc=r=48000:cl=stereo", "-t", "3600",
                         "-q:a", "9", silence], capture_output=True)
-    try:  # auto-start voice chat if nobody started it (needs admin rights)
-        if hasattr(assistant, "create_group_call"):
-            await assistant.create_group_call(chat_id)
-    except Exception as e:
-        print(f"create_group_call: {str(e)[:150]}", flush=True)
     await calls.play(chat_id, MediaStream(
         silence, AudioQuality.HIGH, VideoQuality.SD_360p,
         video_flags=MediaStream.Flags.IGNORE))
@@ -348,17 +344,20 @@ async def ping_cmd(_, message: Message):
 
 
 def main():
-    # Official py-tgcalls pattern is synchronous: start(), play(), idle().
-    # Mixing asyncio.run() with its sync wrapper binds futures to two loops.
+    global calls, PyTgCalls, MediaStream, AudioQuality, VideoQuality
     threading.Thread(target=health_server, daemon=True).start()
-    bot.start()
-    calls.start()  # also starts assistant client
+    bot.start()  # kurigram creates its sync loop here
+    from pytgcalls import PyTgCalls as _PTC, idle as calls_idle, filters as call_filters
+    from pytgcalls.types import MediaStream as _MS, AudioQuality as _AQ, VideoQuality as _VQ
+    PyTgCalls, MediaStream, AudioQuality, VideoQuality = _PTC, _MS, _AQ, _VQ
+    calls = PyTgCalls(assistant)
+    calls.on_update(call_filters.stream_end())(on_stream_end)
+    calls.start()  # also starts assistant client, same loop as bot
     me = bot.get_me()
     print(f"NjanPlayCheyyum v2 started as @{me.username}", flush=True)
     if STARTUP_STREAM and CHAT:
         item = ytdlp_info(STARTUP_STREAM, IS_VIDEO_DEFAULT)
         queues[CHAT].append(item)
-        # play_next is async; schedule it on the clients' loop
         asyncio.get_event_loop().create_task(play_next(CHAT))
     calls_idle()
 
