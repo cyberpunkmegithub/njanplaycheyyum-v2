@@ -34,7 +34,7 @@ ADMINS = {int(x) for x in os.environ.get("ADMINS", "").replace(",", " ").split()
 IS_VIDEO_DEFAULT = os.environ.get("IS_VIDEO", "False").lower() == "true"
 STARTUP_STREAM = os.environ.get("STARTUP_STREAM", "").strip()
 
-bot = Client("njan_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
+bot = Client("njan_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN, workers=2)
 assistant = Client("njan_assistant", api_id=API_ID, api_hash=API_HASH,
                    session_string=SESSION_STRING)
 calls = None  # created in main()
@@ -153,8 +153,8 @@ async def play_next(chat_id: int):
     now_playing[chat_id] = item
     stream = MediaStream(
         item["url"],
-        AudioQuality.HIGH,
-        VideoQuality.HD_720p if item["video"] else VideoQuality.SD_360p,
+        AudioQuality.MEDIUM,
+        VideoQuality.SD_360p,
         video_flags=(MediaStream.Flags.REQUIRED if item["video"]
                      else MediaStream.Flags.IGNORE),
     )
@@ -297,10 +297,10 @@ async def join_idle(chat_id: int):
     silence = "/tmp/silence.mp3"
     if not os.path.exists(silence):
         subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i",
-                        "anullsrc=r=48000:cl=stereo", "-t", "3600",
+                        "anullsrc=r=48000:cl=stereo", "-t", "60",
                         "-q:a", "9", silence], capture_output=True)
     await calls.play(chat_id, MediaStream(
-        silence, AudioQuality.HIGH, VideoQuality.SD_360p,
+        silence, AudioQuality.MEDIUM, VideoQuality.SD_360p,
         video_flags=MediaStream.Flags.IGNORE))
 
 
@@ -350,7 +350,7 @@ def main():
     from pytgcalls import PyTgCalls as _PTC, idle as calls_idle, filters as call_filters
     from pytgcalls.types import MediaStream as _MS, AudioQuality as _AQ, VideoQuality as _VQ
     PyTgCalls, MediaStream, AudioQuality, VideoQuality = _PTC, _MS, _AQ, _VQ
-    calls = PyTgCalls(assistant)
+    calls = PyTgCalls(assistant, workers=1)
     calls.on_update(call_filters.stream_end())(on_stream_end)
     calls.start()  # also starts assistant client, same loop as bot
     me = bot.get_me()
