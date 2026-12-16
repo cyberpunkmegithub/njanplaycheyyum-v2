@@ -350,6 +350,7 @@ async def ping_cmd(_, message: Message):
 async def main():
     threading.Thread(target=health_server, daemon=True).start()
     await bot.start()
+    await assistant.start()
     await calls.start()
     me = await bot.get_me()
     print(f"NjanPlayCheyyum v2 started as @{me.username}", flush=True)
@@ -357,8 +358,7 @@ async def main():
         item = await asyncio.to_thread(ytdlp_info, STARTUP_STREAM, IS_VIDEO_DEFAULT)
         queues[CHAT].append(item)
         await play_next(CHAT)
-    await idle()
-    await bot.stop()
+    await asyncio.Event().wait()  # idle() spins its own loop -> Future loop errors
 
 
 if __name__ == "__main__":
