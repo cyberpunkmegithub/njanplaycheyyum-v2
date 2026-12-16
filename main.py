@@ -95,7 +95,8 @@ def ytdlp_info(query: str, video: bool) -> dict:
     fmt = ("best[height<=720][ext=mp4]/best[height<=720]/best"
            if video else "bestaudio/best")
     last_err = None
-    for client in (None, "tv", "ios", "android", "mweb", "web_safari"):
+    clients = (None, "mweb") if os.environ.get("YOUTUBE_COOKIES") else (None, "tv", "ios", "android", "mweb", "web_safari")
+    for client in clients:
         opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
                 "format": fmt, "socket_timeout": 30,
                 "remote_components": ["ejs:github"]}
@@ -111,7 +112,7 @@ def ytdlp_info(query: str, video: bool) -> dict:
                 info = info["entries"][0]
             if info.get("url"):
                 print(f"yt-dlp ok client={client} title={info.get('title')}", flush=True)
-                return {"title": info.get("title", query), "url": info["url"], "query": query,
+                return {"title": info.get("title", query), "url": info["url"], "query": query, "resolved_at": __import__("time").time(),
                         "duration": info.get("duration"), "video": video,
                         "webpage": info.get("webpage_url", "")}
         except Exception as e:
@@ -144,7 +145,8 @@ async def play_next(chat_id: int):
             pass
         return
     item = queues[chat_id].popleft()
-    if item.get("query"):  # stream URLs expire in queue: resolve fresh now
+    import time as _t
+    if item.get("query") and _t.time() - item.get("resolved_at", 0) > 300:  # fresh only if queued >5min
         try:
             fresh = await asyncio.to_thread(ytdlp_info, item["query"], item["video"])
             item.update(fresh)
