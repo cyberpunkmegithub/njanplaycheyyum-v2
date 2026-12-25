@@ -352,7 +352,7 @@ def main():
     from pytgcalls import PyTgCalls as _PTC, idle as calls_idle, filters as call_filters
     from pytgcalls.types import MediaStream as _MS, AudioQuality as _AQ, VideoQuality as _VQ
     PyTgCalls, MediaStream, AudioQuality, VideoQuality = _PTC, _MS, _AQ, _VQ
-    calls = PyTgCalls(assistant, workers=4)
+    calls = PyTgCalls(assistant, workers=1)
     calls.on_update(call_filters.stream_end())(on_stream_end)
     calls.start()  # also starts assistant client, same loop as bot
     me = bot.get_me()
