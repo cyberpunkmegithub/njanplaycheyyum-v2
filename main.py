@@ -14,6 +14,9 @@ import asyncio
 import os
 import re
 import threading
+import gc
+import ctypes
+import time
 from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -44,6 +47,15 @@ now_playing: dict[int, dict] = {}
 loop_chats: set[int] = set()
 idle_chats: set[int] = set()  # assistant sitting in VC with silence
 
+
+def sleep_trimmer():
+    while True:
+        time.sleep(600)
+        if not now_playing:
+            gc.collect()
+            try: ctypes.CDLL("libc.so.6").malloc_trim(0)
+            except Exception: pass
+            print("sleep trim done", flush=True)
 
 def health_server():
     port = int(os.environ.get("PORT", "0"))
@@ -348,6 +360,7 @@ async def ping_cmd(_, message: Message):
 def main():
     global calls, PyTgCalls, MediaStream, AudioQuality, VideoQuality
     threading.Thread(target=health_server, daemon=True).start()
+    threading.Thread(target=sleep_trimmer, daemon=True).start()
     bot.start()  # kurigram creates its sync loop here
     from pytgcalls import PyTgCalls as _PTC, idle as calls_idle, filters as call_filters
     from pytgcalls.types import MediaStream as _MS, AudioQuality as _AQ, VideoQuality as _VQ
