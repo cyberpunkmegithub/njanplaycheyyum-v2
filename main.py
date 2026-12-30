@@ -11,6 +11,7 @@ Commands (in the group, or PM with CHAT set):
   /queue /skip /stop /pause /resume /np /ping /help
 """
 import asyncio
+from datetime import datetime, timedelta, timezone
 import os
 import re
 import threading
@@ -357,8 +358,39 @@ async def ping_cmd(_, message: Message):
     await message.reply("🏓 Pong!")
 
 
+DUBAI = timezone(timedelta(hours=4))  # Asia/Dubai, no DST
+
+
+def sunday_window(now=None):
+    """Seconds left in Sun 00:00-12:00 Asia/Dubai window, else None.
+
+    Railway cron (0 20 * * 6 UTC = Sun 00:00 Dubai) starts the service;
+    this gate makes any start outside the window exit at once, and the
+    timer below ends the run at 12:00 Dubai so next week's cron is not
+    skipped for a still-running previous execution.
+    """
+    now = now or datetime.now(DUBAI)
+    if now.weekday() != 6 or now.hour >= 12:  # Sunday == 6
+        return None
+    noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
+    return (noon - now).total_seconds()
+
+
+def _window_end():
+    print("Sunday 12:00 Asia/Dubai reached, exiting (scheduled off)", flush=True)
+    os._exit(0)
+
+
 def main():
     global calls, PyTgCalls, MediaStream, AudioQuality, VideoQuality
+    remaining = sunday_window()
+    if remaining is None:
+        print("Outside Sun 00:00-12:00 Asia/Dubai window, exiting (scheduled off)",
+              flush=True)
+        return
+    threading.Timer(remaining, _window_end).start()
+    print(f"Sunday window: on for {remaining / 3600:.2f}h, off at 12:00 Asia/Dubai",
+          flush=True)
     threading.Thread(target=health_server, daemon=True).start()
     threading.Thread(target=sleep_trimmer, daemon=True).start()
     bot.start()  # kurigram creates its sync loop here

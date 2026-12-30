@@ -1,0 +1,10 @@
+# NjanPlayCheyyum only: ON Sunday 00:00-12:00 Asia/Dubai, off otherwise.
+# Railway cron schedules are UTC: Sat 20:00 UTC = Sun 00:00 Asia/Dubai.
+# The process exits itself at Sun 12:00 Asia/Dubai (see sunday_window in
+# main.py), so nothing runs/bills the rest of the week. ON_FAILURE (not
+# ALWAYS) so the clean noon exit is not restarted; a crash inside the
+# window still retries.
+[deploy]
+cronSchedule = "0 20 * * 6"
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 10
